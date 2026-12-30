@@ -2,7 +2,6 @@ package services
 
 import (
 	"bytes"
-	"crypto/tls"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -117,15 +116,15 @@ func SuggestTagByAI(db *sql.DB, title, cleanContent string) string {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil || resp.StatusCode != http.StatusOK {
-		if resp != nil {
-			resp.Body.Close()
-		}
+	resp, err := aiClient.Do(req)
+	if err != nil {
 		return ""
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return ""
+	}
 
 	var aiResp aiVisionResponse
 	if err := json.NewDecoder(resp.Body).Decode(&aiResp); err != nil || len(aiResp.Choices) == 0 {
@@ -209,14 +208,7 @@ func ProcessImageArchiveTask(db *sql.DB, imgBytes []byte) (*models.AnswerData, e
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 
-	tr := &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-	}
-	client := &http.Client{
-		Timeout:   60 * time.Second,
-		Transport: tr,
-	}
-	resp, err := client.Do(req)
+	resp, err := aiClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("调用大模型 API 失败: %v", err)
 	}

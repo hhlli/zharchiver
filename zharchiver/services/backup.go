@@ -90,25 +90,77 @@ func StartTelegramAutoBackup(db *sql.DB) {
 				}
 
 				utils.BroadcastLog("INFO", "触发定时任务：开始生成自动备份...")
-				var buf bytes.Buffer
-				if err := CreateBackupZip(&buf, db); err == nil {
-					errSend := SendDocumentToTelegramWithErr(db, token, chatID, buf.Bytes(), "zharchiver_backup_"+todayStr+".zip")
-					if errSend == nil {
-						models.SetSetting(db, "telegram_last_backup", todayStr)
-						utils.BroadcastLog("INFO", "自动备份已成功发送至 Telegram")
-					} else {
-						utils.BroadcastLog("ERROR", "自动备份发送失败："+errSend.Error())
-					}
+				if err := SendBackupToTelegram(db, token, chatID, "zharchiver_backup_"+todayStr+".zip"); err == nil {
+					models.SetSetting(db, "telegram_last_backup", todayStr)
+					utils.BroadcastLog("INFO", "自动备份已成功发送至 Telegram")
 				} else {
-					utils.BroadcastLog("ERROR", "自动备份生成失败："+err.Error())
+					utils.BroadcastLog("ERROR", "自动备份失败："+err.Error())
 				}
 			}
 		}
 	}()
 }
 
+func SendBackupToTelegram(db *sql.DB, token, chatID, filename string) error {
+	tmpFile, err := os.CreateTemp("", "zharchiver-backup-*.zip")
+	if err != nil {
+		return fmt.Errorf("创建临时备份文件失败: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	defer os.Remove(tmpPath)
+
+	if err := CreateBackupZip(tmpFile, db); err != nil {
+		_ = tmpFile.Close()
+		return fmt.Errorf("创建备份压缩包失败: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		return fmt.Errorf("关闭临时备份文件失败: %w", err)
+	}
+
+	return SendDocumentFileToTelegram(db, token, chatID, tmpPath, filename)
+}
+
+func SendDocumentFileToTelegram(db *sql.DB, token, chatID, filePath, filename string) error {
+	apiEndpoint := models.GetTelegramAPIEndpoint(db)
+	url := fmt.Sprintf("%s/bot%s/sendDocument", apiEndpoint, token)
+
+	sm := NewStreamingMultipart()
+	defer sm.Close()
+
+	if err := sm.WriteField("chat_id", chatID); err != nil {
+		return err
+	}
+	if err := sm.AddFile("document", filename, filePath); err != nil {
+		return err
+	}
+	bodyReader, contentType, contentLength, err := sm.Finish()
+	if err != nil {
+		return err
+	}
+
+	req, err := http.NewRequest("POST", url, bodyReader)
+	if err != nil {
+		return err
+	}
+	req.ContentLength = contentLength
+	req.Header.Set("Content-Type", contentType)
+
+	resp, err := tgUploadClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		respBody, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("status %d: %s", resp.StatusCode, string(respBody))
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return nil
+}
+
 func SendDocumentToTelegramWithErr(db *sql.DB, token, chatID string, data []byte, filename string) error {
-	apiEndpoint := models.GetSetting(db, "telegram_api_endpoint")
+	apiEndpoint := models.GetTelegramAPIEndpoint(db)
 	if apiEndpoint == "" {
 		apiEndpoint = "https://api.telegram.org"
 	}
@@ -129,8 +181,7 @@ func SendDocumentToTelegramWithErr(db *sql.DB, token, chatID string, data []byte
 		return err
 	}
 	req.Header.Set("Content-Type", w.FormDataContentType())
-	client := &http.Client{Timeout: 15 * time.Minute}
-	resp, err := client.Do(req)
+	resp, err := tgUploadClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -140,5 +191,6 @@ func SendDocumentToTelegramWithErr(db *sql.DB, token, chatID string, data []byte
 		respBody, _ := io.ReadAll(resp.Body)
 		return fmt.Errorf("status %d: %s", resp.StatusCode, string(respBody))
 	}
+	_, _ = io.Copy(io.Discard, resp.Body)
 	return nil
 }

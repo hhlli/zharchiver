@@ -2,7 +2,6 @@ package services
 
 import (
 	"bytes"
-	"crypto/tls"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -23,24 +22,29 @@ import (
 
 func sendMessageToTelegram(db *sql.DB, token, chatID, text string) {
 	url := fmt.Sprintf("%s/bot%s/sendMessage", models.GetTelegramAPIEndpoint(db), token)
-	
+
 	payload := map[string]string{
 		"chat_id": chatID,
 		"text":    text,
 	}
 	body, _ := json.Marshal(payload)
-	
-	req, _ := http.NewRequest("POST", url, bytes.NewBuffer(body))
+
+	req, err := http.NewRequest("POST", url, bytes.NewBuffer(body))
+	if err != nil {
+		return
+	}
 	req.Header.Set("Content-Type", "application/json")
-	
-	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
-	client := &http.Client{Timeout: 10 * time.Second, Transport: tr}
-	client.Do(req)
+
+	resp, err := tgShortClient.Do(req)
+	if err == nil && resp != nil {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}
 }
 
 func sendMessageToTelegramWithMarkup(db *sql.DB, token, chatID, text string, markup interface{}) {
 	url := fmt.Sprintf("%s/bot%s/sendMessage", models.GetTelegramAPIEndpoint(db), token)
-	
+
 	payload := map[string]interface{}{
 		"chat_id": chatID,
 		"text":    text,
@@ -49,29 +53,32 @@ func sendMessageToTelegramWithMarkup(db *sql.DB, token, chatID, text string, mar
 		payload["reply_markup"] = markup
 	}
 	body, _ := json.Marshal(payload)
-	
-	req, _ := http.NewRequest("POST", url, bytes.NewBuffer(body))
+
+	req, err := http.NewRequest("POST", url, bytes.NewBuffer(body))
+	if err != nil {
+		return
+	}
 	req.Header.Set("Content-Type", "application/json")
-	
-	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
-	client := &http.Client{Timeout: 10 * time.Second, Transport: tr}
-	resp, err := client.Do(req)
+
+	resp, err := tgShortClient.Do(req)
 	if err != nil {
 		log.Printf("TG消息发送失败: %v", err)
 		return
 	}
 	defer resp.Body.Close()
-	
+
 	if resp.StatusCode >= 400 {
 		bodyBytes, _ := io.ReadAll(resp.Body)
 		log.Printf("TG消息发送失败, 状态码: %d, 响应: %s, payload: %s", resp.StatusCode, string(bodyBytes), string(body))
-		
+
 		// Fallback: 如果带有 markup 发送失败（可能是 callback_data 过长或按钮过多），尝试不带 markup 发送
 		if markup != nil {
 			log.Printf("尝试不带 markup 再次发送...")
-			sendMessageToTelegramWithMarkup(db, token, chatID, text + "\n(原提示包含过多或过长的标签，键盘渲染失败)", nil)
+			sendMessageToTelegramWithMarkup(db, token, chatID, text+"\n(原提示包含过多或过长的标签，键盘渲染失败)", nil)
 		}
+		return
 	}
+	_, _ = io.Copy(io.Discard, resp.Body)
 }
 
 func editMessageText(db *sql.DB, token string, chatID int64, messageID int, text string) {
@@ -80,7 +87,7 @@ func editMessageText(db *sql.DB, token string, chatID int64, messageID int, text
 
 func editMessageTextWithMarkup(db *sql.DB, token string, chatID int64, messageID int, text string, markup interface{}) {
 	url := fmt.Sprintf("%s/bot%s/editMessageText", models.GetTelegramAPIEndpoint(db), token)
-	
+
 	payload := map[string]interface{}{
 		"chat_id":    chatID,
 		"message_id": messageID,
@@ -90,29 +97,39 @@ func editMessageTextWithMarkup(db *sql.DB, token string, chatID int64, messageID
 		payload["reply_markup"] = markup
 	}
 	body, _ := json.Marshal(payload)
-	
-	req, _ := http.NewRequest("POST", url, bytes.NewBuffer(body))
+
+	req, err := http.NewRequest("POST", url, bytes.NewBuffer(body))
+	if err != nil {
+		return
+	}
 	req.Header.Set("Content-Type", "application/json")
-	
-	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
-	client := &http.Client{Timeout: 10 * time.Second, Transport: tr}
-	client.Do(req)
+
+	resp, err := tgShortClient.Do(req)
+	if err == nil && resp != nil {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}
 }
 
 func answerCallbackQuery(db *sql.DB, token, callbackQueryID string) {
 	url := fmt.Sprintf("%s/bot%s/answerCallbackQuery", models.GetTelegramAPIEndpoint(db), token)
-	
+
 	payload := map[string]interface{}{
 		"callback_query_id": callbackQueryID,
 	}
 	body, _ := json.Marshal(payload)
-	
-	req, _ := http.NewRequest("POST", url, bytes.NewBuffer(body))
+
+	req, err := http.NewRequest("POST", url, bytes.NewBuffer(body))
+	if err != nil {
+		return
+	}
 	req.Header.Set("Content-Type", "application/json")
-	
-	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
-	client := &http.Client{Timeout: 10 * time.Second, Transport: tr}
-	client.Do(req)
+
+	resp, err := tgShortClient.Do(req)
+	if err == nil && resp != nil {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}
 }
 
 func buildWebAppTargetURL(db *sql.DB, webAppURL, answerID string) string {
@@ -250,10 +267,8 @@ func downloadTelegramFile(db *sql.DB, token, fileID string) ([]byte, error) {
 
 func tryDownloadFile(endpoint, token, fileID string) ([]byte, error) {
 	url := fmt.Sprintf("%s/bot%s/getFile?file_id=%s", endpoint, token, fileID)
-	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
-	client := &http.Client{Timeout: 30 * time.Second, Transport: tr}
-	
-	resp, err := client.Get(url)
+
+	resp, err := tgDownloadClient.Get(url)
 	if err != nil {
 		return nil, err
 	}
@@ -280,13 +295,14 @@ func tryDownloadFile(endpoint, token, fileID string) ([]byte, error) {
 	}
 
 	dlUrl := fmt.Sprintf("%s/file/bot%s/%s", endpoint, token, fileResp.Result.FilePath)
-	dlResp, err := client.Get(dlUrl)
+	dlResp, err := tgDownloadClient.Get(dlUrl)
 	if err != nil {
 		return nil, err
 	}
 	defer dlResp.Body.Close()
 
 	if dlResp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, dlResp.Body)
 		return nil, fmt.Errorf("HTTP download failed with status %d", dlResp.StatusCode)
 	}
 
@@ -348,8 +364,6 @@ type TelegramUpdateResponse struct {
 func StartTelegramBotListener(db *sql.DB) {
 	go func() {
 		lastUpdateID := 0
-		tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
-		client := &http.Client{Timeout: 35 * time.Second, Transport: tr} // getUpdates has timeout=30
 
 		for {
 			token := models.GetSetting(db, "telegram_bot_token")
@@ -368,8 +382,8 @@ func StartTelegramBotListener(db *sql.DB) {
 			}
 
 			url := fmt.Sprintf("%s/bot%s/getUpdates?offset=%d&timeout=30", models.GetTelegramAPIEndpoint(db), token, lastUpdateID+1)
-			
-			resp, err := client.Get(url)
+
+			resp, err := tgPollClient.Get(url)
 			if err != nil {
 				time.Sleep(5 * time.Second)
 				continue

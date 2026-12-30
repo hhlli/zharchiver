@@ -63,9 +63,8 @@ func downloadImage(imgURL string, answerID string, index int) (string, error) {
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36")
 
-	// 视频文件可能比较大，增加超时时间到 60 秒
-	client := &http.Client{Timeout: 60 * time.Second}
-	resp, err := client.Do(req)
+	// 视频文件可能比较大，使用共享的超时客户端
+	resp, err := mediaDownloadClient.Do(req)
 	if err != nil {
 		return "", err
 	}

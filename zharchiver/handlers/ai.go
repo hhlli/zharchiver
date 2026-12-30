@@ -12,6 +12,8 @@ import (
 	"zharchiver/utils"
 )
 
+var handlerHTTPClient = &http.Client{Timeout: 15 * time.Second}
+
 func (env *HandlerEnv) handleGetAISettings(w http.ResponseWriter, r *http.Request) {
 	profilesJSON := models.GetSetting(env.db, "ai_profiles")
 	activeProfileID := models.GetSetting(env.db, "ai_active_profile_id")
@@ -125,21 +127,21 @@ func (env *HandlerEnv) handleTestAIConnection(w http.ResponseWriter, r *http.Req
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	
-	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := handlerHTTPClient.Do(req)
 	if err != nil {
 		utils.BroadcastLog("ERROR", "测试 AI 连通性失败：网络请求出错 ("+err.Error()+")")
 		http.Error(w, "网络请求失败: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 	defer resp.Body.Close()
-	
+
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
 		utils.BroadcastLog("ERROR", fmt.Sprintf("测试 AI 连通性失败：状态码 %d", resp.StatusCode))
 		http.Error(w, fmt.Sprintf("API 返回错误状态码 %d: %s", resp.StatusCode, string(respBody)), http.StatusBadRequest)
 		return
 	}
+	_, _ = io.Copy(io.Discard, resp.Body)
 	
 	utils.BroadcastLog("INFO", "AI 连通性测试成功")
 

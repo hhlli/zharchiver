@@ -1,12 +1,14 @@
 package handlers
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/go-rod/rod"
@@ -179,12 +181,15 @@ func (env *HandlerEnv) WsZhihuQRHandler(w http.ResponseWriter, r *http.Request) 
 	}
 	defer conn.Close()
 
+	var writeMu sync.Mutex
 	sendMsg := func(status, msg string, image ...string) {
 		m := WsQRMessage{Status: status, Message: msg}
 		if len(image) > 0 {
 			m.Image = image[0]
 		}
+		writeMu.Lock()
 		_ = conn.WriteJSON(m)
+		writeMu.Unlock()
 	}
 
 	sendMsg("loading", "正在启动安全环境...")
@@ -192,29 +197,55 @@ func (env *HandlerEnv) WsZhihuQRHandler(w http.ResponseWriter, r *http.Request) 
 	l := launcher.New().Headless(true)
 	l.Set("disable-blink-features", "AutomationControlled")
 	l.Set("disable-web-security")
+	l.Set("disable-dev-shm-usage")
+	l.Set("disable-gpu")
+	l.Set("disable-extensions")
+	l.Set("disable-background-networking")
+	l.Set("no-first-run")
 	u, err := l.Launch()
 	if err != nil {
 		sendMsg("error", "启动浏览器失败: "+err.Error())
 		return
 	}
+	defer l.Cleanup()
+	defer l.Kill()
 
-	browser := rod.New().ControlURL(u).MustConnect()
-	defer browser.MustClose()
+	browser := rod.New().ControlURL(u)
+	if err := browser.Connect(); err != nil {
+		sendMsg("error", "连接浏览器失败: "+err.Error())
+		return
+	}
+	defer func() { _ = browser.Close() }()
 
-	clientDisconnected := make(chan bool)
+	page, err := browser.Page(proto.TargetCreateTarget{})
+	if err != nil {
+		sendMsg("error", "打开页面失败: "+err.Error())
+		return
+	}
+	defer func() { _ = page.Close() }()
+
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	clientDisconnected := make(chan struct{}, 1)
 	go func() {
 		for {
 			if _, _, err := conn.ReadMessage(); err != nil {
-				clientDisconnected <- true
+				select {
+				case clientDisconnected <- struct{}{}:
+				default:
+				}
 				return
 			}
 		}
 	}()
 
-	page := browser.MustPage()
 	sendMsg("loading", "正在加载知乎登录页...")
 
+	qrDone := make(chan struct{})
 	go func() {
+		defer close(qrDone)
+
 		_ = page.SetUserAgent(&proto.NetworkSetUserAgentOverride{
 			UserAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
 		})
@@ -229,7 +260,11 @@ func (env *HandlerEnv) WsZhihuQRHandler(w http.ResponseWriter, r *http.Request) 
 
 		var qrSrc string
 		for i := 0; i < 30; i++ {
-			time.Sleep(1 * time.Second)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(1 * time.Second):
+			}
 			canvas, err := page.Element("canvas")
 			if err == nil {
 				res, err := canvas.Eval(`() => this.toDataURL()`)
@@ -255,11 +290,19 @@ func (env *HandlerEnv) WsZhihuQRHandler(w http.ResponseWriter, r *http.Request) 
 		sendMsg("qrcode", "请打开知乎 App 扫码", qrSrc)
 
 		for i := 0; i < 60; i++ {
-			time.Sleep(1 * time.Second)
-			url := page.MustInfo().URL
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(1 * time.Second):
+			}
+			info, err := page.Info()
+			if err != nil {
+				continue
+			}
+			url := info.URL
 			if url == "https://www.zhihu.com/" || url == "https://www.zhihu.com" {
 				sendMsg("success", "扫码成功，正在保存凭证...")
-				
+
 				cookies, err := browser.GetCookies()
 				if err == nil {
 					cookieJSON, _ := json.Marshal(cookies)
@@ -274,5 +317,9 @@ func (env *HandlerEnv) WsZhihuQRHandler(w http.ResponseWriter, r *http.Request) 
 		sendMsg("error", "登录超时，请重试")
 	}()
 
-	<-clientDisconnected
+	select {
+	case <-clientDisconnected:
+		cancel()
+	case <-qrDone:
+	}
 }

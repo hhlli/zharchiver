@@ -1,15 +1,14 @@
 package handlers
 
 import (
-	"bytes"
+	"archive/zip"
 	"encoding/json"
+	"io"
 	"net/http"
-	"time"
 	"os"
 	"path/filepath"
 	"strings"
-	"archive/zip"
-	"io"
+	"time"
 
 	"zharchiver/models"
 	"zharchiver/services"
@@ -99,18 +98,11 @@ func (env *HandlerEnv) handleSendTelegramBackup(w http.ResponseWriter, r *http.R
 
 	utils.BroadcastLog("INFO", "开始手动打包并发送 Telegram 备份...")
 
-	var buf bytes.Buffer
-	if err := services.CreateBackupZip(&buf, env.db); err != nil {
-		utils.BroadcastLog("ERROR", "手动发送 Telegram 备份失败：创建备份出错 ("+err.Error()+")")
-		http.Error(w, "创建备份失败: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-
 	todayStr := time.Now().Format("2006-01-02_150405")
-	err := services.SendDocumentToTelegramWithErr(env.db, token, chatID, buf.Bytes(), "zharchiver_manual_backup_"+todayStr+".zip")
+	err := services.SendBackupToTelegram(env.db, token, chatID, "zharchiver_manual_backup_"+todayStr+".zip")
 	if err != nil {
 		utils.BroadcastLog("ERROR", "手动发送 Telegram 备份失败："+err.Error())
-		http.Error(w, "发送到 Telegram 失败: "+err.Error(), http.StatusInternalServerError)
+		http.Error(w, "发送备份失败: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 

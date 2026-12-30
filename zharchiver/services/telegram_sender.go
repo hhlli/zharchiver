@@ -2,18 +2,15 @@ package services
 
 import (
 	"bytes"
-	"crypto/tls"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
-	"mime/multipart"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 
 	"zharchiver/models"
 	"zharchiver/utils"
@@ -65,12 +62,16 @@ type MediaItem struct {
 func sendMediaGroup(apiEndpoint, token, chatID string, mediaPaths []string, caption string, replyToMessageID int) (int, error) {
 	url := fmt.Sprintf("%s/bot%s/sendMediaGroup", apiEndpoint, token)
 
-	body := &bytes.Buffer{}
-	writer := multipart.NewWriter(body)
+	sm := NewStreamingMultipart()
+	defer sm.Close()
 
-	writer.WriteField("chat_id", chatID)
+	if err := sm.WriteField("chat_id", chatID); err != nil {
+		return 0, err
+	}
 	if replyToMessageID > 0 {
-		writer.WriteField("reply_to_message_id", fmt.Sprintf("%d", replyToMessageID))
+		if err := sm.WriteField("reply_to_message_id", fmt.Sprintf("%d", replyToMessageID)); err != nil {
+			return 0, err
+		}
 	}
 
 	var mediaArr []MediaItem
@@ -82,63 +83,52 @@ func sendMediaGroup(apiEndpoint, token, chatID string, mediaPaths []string, capt
 		}
 
 		attachKey := fmt.Sprintf("media%d", i)
-		
+		localPath := filepath.Join("storage", path)
+
 		item := MediaItem{
 			Type:  mediaType,
 			Media: fmt.Sprintf("attach://media%d", i),
 		}
-		
+
 		if mediaType == "video" {
 			item.SupportsStreaming = true
-			
-		localPath := filepath.Join("storage", path)
+
 			w, h, err := utils.GetVideoDimensions(localPath)
 			if err == nil && w > 0 && h > 0 {
 				item.Width = w
 				item.Height = h
 			}
 		}
-		
+
 		// 仅把标题/文字放在第一张媒体上
 		if i == 0 && caption != "" {
 			item.Caption = caption
 		}
 		mediaArr = append(mediaArr, item)
 
-		// 注意: 本地路径是相对 storage 的
-		localPath := filepath.Join("storage", path)
-
-		file, err := os.Open(localPath)
-		if err != nil {
+		if err := sm.AddFile(attachKey, filepath.Base(localPath), localPath); err != nil {
 			return 0, fmt.Errorf("读取文件失败 %s: %v", localPath, err)
 		}
-
-		part, err := writer.CreateFormFile(attachKey, filepath.Base(localPath))
-		if err != nil {
-			file.Close()
-			return 0, err
-		}
-		io.Copy(part, file)
-		file.Close()
 	}
 
 	mediaJSON, _ := json.Marshal(mediaArr)
-	writer.WriteField("media", string(mediaJSON))
+	if err := sm.WriteField("media", string(mediaJSON)); err != nil {
+		return 0, err
+	}
 
-	err := writer.Close()
+	bodyReader, contentType, contentLength, err := sm.Finish()
 	if err != nil {
 		return 0, err
 	}
 
-	req, err := http.NewRequest("POST", url, body)
+	req, err := http.NewRequest("POST", url, bodyReader)
 	if err != nil {
 		return 0, err
 	}
-	req.Header.Set("Content-Type", writer.FormDataContentType())
+	req.ContentLength = contentLength
+	req.Header.Set("Content-Type", contentType)
 
-	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
-	client := &http.Client{Timeout: 15 * time.Minute, Transport: tr} // 上传大文件可能需要较长时间
-	resp, err := client.Do(req)
+	resp, err := tgUploadClient.Do(req)
 	if err != nil {
 		return 0, err
 	}
@@ -187,10 +177,8 @@ func sendText(apiEndpoint, token, chatID string, text string, replyToMessageID i
 		body, _ := json.Marshal(payload)
 		req, _ := http.NewRequest("POST", url, bytes.NewBuffer(body))
 		req.Header.Set("Content-Type", "application/json")
-		
-		tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
-		client := &http.Client{Timeout: 10 * time.Second, Transport: tr}
-		resp, err := client.Do(req)
+
+		resp, err := tgShortClient.Do(req)
 		if err != nil {
 			return 0, err
 		}
@@ -345,47 +333,57 @@ func sendSingleMedia(apiEndpoint, token, chatID string, mediaPath string, captio
 	}
 
 	url := fmt.Sprintf("%s/bot%s/%s", apiEndpoint, token, method)
-	body := &bytes.Buffer{}
-	writer := multipart.NewWriter(body)
+	sm := NewStreamingMultipart()
+	defer sm.Close()
 
-	writer.WriteField("chat_id", chatID)
-	
+	if err := sm.WriteField("chat_id", chatID); err != nil {
+		return 0, err
+	}
+
 	localPath := filepath.Join("storage", mediaPath)
-	
+
 	if method == "sendVideo" {
-		writer.WriteField("supports_streaming", "true")
+		if err := sm.WriteField("supports_streaming", "true"); err != nil {
+			return 0, err
+		}
 		w, h, err := utils.GetVideoDimensions(localPath)
 		if err == nil && w > 0 && h > 0 {
-			writer.WriteField("width", fmt.Sprintf("%d", w))
-			writer.WriteField("height", fmt.Sprintf("%d", h))
+			if err := sm.WriteField("width", fmt.Sprintf("%d", w)); err != nil {
+				return 0, err
+			}
+			if err := sm.WriteField("height", fmt.Sprintf("%d", h)); err != nil {
+				return 0, err
+			}
 		}
 	}
 	if replyToMessageID > 0 {
-		writer.WriteField("reply_to_message_id", fmt.Sprintf("%d", replyToMessageID))
+		if err := sm.WriteField("reply_to_message_id", fmt.Sprintf("%d", replyToMessageID)); err != nil {
+			return 0, err
+		}
 	}
 	if caption != "" {
-		writer.WriteField("caption", caption)
+		if err := sm.WriteField("caption", caption); err != nil {
+			return 0, err
+		}
 	}
 
-	file, err := os.Open(localPath)
-	if err != nil {
+	if err := sm.AddFile(fileKey, filepath.Base(localPath), localPath); err != nil {
 		return 0, fmt.Errorf("读取单媒体失败 %s: %v", localPath, err)
 	}
-	defer file.Close()
 
-	part, err := writer.CreateFormFile(fileKey, filepath.Base(localPath))
+	bodyReader, contentType, contentLength, err := sm.Finish()
 	if err != nil {
 		return 0, err
 	}
-	io.Copy(part, file)
-	writer.Close()
 
-	req, _ := http.NewRequest("POST", url, body)
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
-	client := &http.Client{Timeout: 15 * time.Minute, Transport: tr}
-	
-	resp, err := client.Do(req)
+	req, err := http.NewRequest("POST", url, bodyReader)
+	if err != nil {
+		return 0, err
+	}
+	req.ContentLength = contentLength
+	req.Header.Set("Content-Type", contentType)
+
+	resp, err := tgUploadClient.Do(req)
 	if err != nil {
 		return 0, err
 	}

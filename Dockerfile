@@ -7,19 +7,21 @@ COPY zharchiver-frontend/ .
 RUN npm run build
 
 # 阶段 2: 构建 Go 后端
-# 使用 Debian 基础镜像 (bookworm) 以兼容最终的 Rod 镜像 (基于 Ubuntu/Debian) 和 CGO (sqlite3)
+# 使用纯 Go 的 modernc.org/sqlite，无需 CGO
 FROM golang:1.26-bookworm AS backend-builder
 WORKDIR /app
 COPY zharchiver/go.mod zharchiver/go.sum ./
 RUN go mod download
 COPY zharchiver/ .
-# 必须开启 CGO 以编译 github.com/mattn/go-sqlite3
-ENV CGO_ENABLED=1
+ENV CGO_ENABLED=0
 RUN go build -o zharchiver .
 
 # 阶段 3: 最终运行镜像 (自带 Chromium 和中文字体)
 FROM ghcr.io/go-rod/rod:latest
 WORKDIR /app
+
+ENV GOMEMLIMIT=128MiB
+ENV GOGC=50
 
 # 拷贝后端可执行文件
 COPY --from=backend-builder /app/zharchiver .

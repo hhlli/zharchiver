@@ -18,7 +18,15 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-var zhihuRegex = regexp.MustCompile(`zhihu\.com/question/(\d+)/answer/(\d+)`)
+var (
+	zhihuRegex       = regexp.MustCompile(`zhihu\.com/question/(\d+)/answer/(\d+)`)
+	imgTagRegex      = regexp.MustCompile(`<img[^>]+>`)
+	originalRegex    = regexp.MustCompile(`data-original="([^"]+)"`)
+	actualRegex      = regexp.MustCompile(`data-actualsrc="([^"]+)"`)
+	placeholderRegex = regexp.MustCompile(`src="data:image[^"]+"`)
+	htmlTagRegex     = regexp.MustCompile(`<[^>]*>`)
+	rodSem           = make(chan struct{}, 1)
+)
 
 const dC0Value = "kdOYbtmYmhyPTuJmX8VHlc5ERZxJtktiX88=|1784191170" // 仅作为备用
 
@@ -41,22 +49,44 @@ func parseZhihuLink(input string) (*ZhihuTarget, error) {
 }
 
 func fetchWithRod(targetURL, zhihuCookies string) (string, error) {
+	rodSem <- struct{}{}
+	defer func() { <-rodSem }()
+
 	utils.BroadcastLog("INFO", "正在初始化无头浏览器环境...")
 	l := launcher.New().Headless(true)
 	l.Set("disable-blink-features", "AutomationControlled")
 	l.Set("disable-web-security")
+	l.Set("disable-dev-shm-usage")
+	l.Set("disable-gpu")
+	l.Set("disable-extensions")
+	l.Set("disable-background-networking")
+	l.Set("disable-default-apps")
+	l.Set("no-first-run")
+	l.Set("mute-audio")
+	l.Set("blink-settings", "imagesEnabled=false")
 
 	u, err := l.Launch()
 	if err != nil {
 		utils.BroadcastLog("ERROR", fmt.Sprintf("浏览器启动失败, 错误详情: %v", err))
 		return "", fmt.Errorf("启动浏览器失败: %w", err)
 	}
+	defer l.Cleanup()
+	defer l.Kill()
 
 	utils.BroadcastLog("INFO", "成功启动浏览器进程，正在连接控制端口...")
-	browser := rod.New().ControlURL(u).MustConnect()
-	defer browser.MustClose()
+	browser := rod.New().ControlURL(u)
+	if err := browser.Connect(); err != nil {
+		utils.BroadcastLog("ERROR", fmt.Sprintf("连接浏览器控制端口失败: %v", err))
+		return "", fmt.Errorf("连接浏览器失败: %w", err)
+	}
+	defer func() { _ = browser.Close() }()
 
-	page := browser.MustPage()
+	page, err := browser.Page(proto.TargetCreateTarget{})
+	if err != nil {
+		utils.BroadcastLog("ERROR", fmt.Sprintf("创建浏览器页面失败: %v", err))
+		return "", fmt.Errorf("创建浏览器页面失败: %w", err)
+	}
+	defer func() { _ = page.Close() }()
 	page = page.Timeout(20 * time.Second)
 
 	_ = page.SetUserAgent(&proto.NetworkSetUserAgentOverride{
@@ -126,10 +156,6 @@ func parseInitialJSON(jsonData string, target *ZhihuTarget) (*models.AnswerData,
 	questionNode := gjson.Get(jsonData, questionPath)
 	contentHTML := answerNode.Get("content").String()
 
-	imgTagRegex := regexp.MustCompile(`<img[^>]+>`)
-	originalRegex := regexp.MustCompile(`data-original="([^"]+)"`)
-	actualRegex := regexp.MustCompile(`data-actualsrc="([^"]+)"`)
-
 	var imageURLs []string
 	seen := make(map[string]bool)
 
@@ -148,7 +174,6 @@ func parseInitialJSON(jsonData string, target *ZhihuTarget) (*models.AnswerData,
 	}
 
 	// 清除占位图 src，防止双 src 冲突
-	placeholderRegex := regexp.MustCompile(`src="data:image[^"]+"`)
 	contentHTML = placeholderRegex.ReplaceAllString(contentHTML, "")
 
 	data := &models.AnswerData{
@@ -210,7 +235,7 @@ func ProcessArchiveTask(db *sql.DB, url string, tag string) (*models.AnswerData,
 	if tag == "" && autoCategorize {
 		utils.BroadcastLog("INFO", "未指定标签且已开启自动分类，正在调用 AI 进行分类...")
 		// 去除基础 HTML 标签防止超过长度限制
-		cleanContent := regexp.MustCompile(`<[^>]*>`).ReplaceAllString(data.ContentHTML, "")
+		cleanContent := htmlTagRegex.ReplaceAllString(data.ContentHTML, "")
 		recommendedTag := SuggestTagByAI(db, data.Title, cleanContent)
 		if recommendedTag != "" {
 			tag = recommendedTag

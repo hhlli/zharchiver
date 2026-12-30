@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 
 	"zharchiver/models"
@@ -87,13 +88,14 @@ func (env *HandlerEnv) handleTestTelegramConnection(w http.ResponseWriter, r *ht
 	}
 	jsonBytes, _ := json.Marshal(reqBody)
 	
-	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonBytes))
+	resp, err := handlerHTTPClient.Post(url, "application/json", bytes.NewBuffer(jsonBytes))
 	if err != nil {
 		http.Error(w, "请求 Telegram API 失败: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 	defer resp.Body.Close()
 
+	_, _ = io.Copy(io.Discard, resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		http.Error(w, "Telegram 返回错误状态码 (请检查 Token 或 Chat ID 是否正确)", http.StatusBadRequest)
 		return

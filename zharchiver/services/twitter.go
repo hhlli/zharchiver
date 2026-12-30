@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
 	"regexp"
 	"strings"
 	"time"
@@ -67,7 +66,7 @@ func ProcessTwitterTask(db *sql.DB, urlStr string, tag string) (*models.AnswerDa
 
 	// 使用 fxtwitter 的公开 API 进行无感极速解析
 	apiURL := fmt.Sprintf("https://api.fxtwitter.com/i/status/%s", tweetID)
-	resp, err := http.Get(apiURL)
+	resp, err := mediaDownloadClient.Get(apiURL)
 	if err != nil {
 		utils.BroadcastLog("ERROR", fmt.Sprintf("请求解析接口失败: %v", err))
 		return nil, fmt.Errorf("解析请求失败: %v", err)
